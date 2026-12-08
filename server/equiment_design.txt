@@ -1,0 +1,10 @@
+_id:
+name: 
+category:
+description:
+total_units: 
+units_taken:
+
+
+
+total_units >= units_taken is a major business rule
