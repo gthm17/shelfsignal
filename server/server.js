@@ -24,6 +24,9 @@ app.get("/", (req, res) => {
   });
 });
 
+const authRoutes = require("./routes/authRoutes");
+app.use("/api/auth", authRoutes);
+
 const allowedFields = ["name", "category", "description", "totalUnits"];
 
 //List all Equipment API
