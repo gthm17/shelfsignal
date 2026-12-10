@@ -5,6 +5,7 @@ const User = require("../models/User");
 const sendEmail = require("../utils/sendEmail");
 const bcrypt = require("bcrypt");
 const { rateLimit } = require("express-rate-limit");
+const jwt = require("jsonwebtoken");
 
 // Maximum 5 OTP-related requests per IP per hour.
 // Shared between registration and resend routes.
@@ -287,6 +288,70 @@ router.post("/resend-otp", otpRequestLimiter, async (req, res) => {
     return res.status(500).json({
       message: "Internal Server Error",
     });
+  }
+});
+
+//LOGIN
+
+router.post("/login", async (req, res) => {
+  const { email, password } = req.body;
+  const validMail =
+    typeof email === "string" && email.trim() !== "" && email.includes("@");
+
+  const validPass = typeof password === "string" && password.trim() !== "";
+
+  if (!validPass || !validMail) {
+    return res.status(400).json({ message: "Invalid Request" });
+  }
+
+  const normEmail = email.trim().toLowerCase();
+
+  try {
+    const user = await User.findOne({ email: normEmail });
+    if (!user) {
+      return res.status(401).json({ message: "Invalid Email or Password" });
+    }
+
+    if (!user.isEmailVerified) {
+      return res
+        .status(403)
+        .json({ message: "Please Verify Your Email before Logging in" });
+    }
+
+    if (!user.password) {
+      return res
+        .status(401)
+        .json({ message: "You may have logged in using other login methods." });
+    }
+
+    const authenticated = await bcrypt.compare(password, user.password);
+
+    if (authenticated) {
+      const token = jwt.sign(
+        {
+          userId: user._id,
+          role: user.role,
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: process.env.JWT_EXPIRES_IN },
+      );
+
+      return res.status(200).json({
+        message: "Login Successful",
+        token,
+        user: {
+          id: user._id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+        },
+      });
+    } else {
+      return res.status(401).json({ message: "Invalid Email or Password" });
+    }
+  } catch (err) {
+    console.log(err);
+    return res.status(500).json({ message: "Internal Server Error" });
   }
 });
 
