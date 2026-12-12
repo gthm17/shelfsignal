@@ -1,0 +1,193 @@
+const express = require("express");
+const router = express.Router();
+const Equipment = require("../models/Equipment");
+
+const allowedFields = ["name", "category", "description", "totalUnits"];
+
+//List all Equipment API
+
+router.get("/", async (req, res) => {
+  try {
+    const equipment = await Equipment.find();
+    return res.json(equipment);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+});
+
+// Create Equipment API
+
+router.post("/", async (req, res) => {
+  const validName =
+    typeof req.body.name === "string" && req.body.name.trim() !== "";
+  const validQuant =
+    Number.isInteger(req.body.totalUnits) && req.body.totalUnits > 0;
+  const validCategory =
+    typeof req.body.category === "string" && req.body.category.trim() !== "";
+  const validDesc =
+    req.body.description === undefined ||
+    typeof req.body.description === "string";
+
+  if (validName && validQuant && validCategory && validDesc) {
+    const newEquipment = {
+      name: req.body.name.trim(),
+      category: req.body.category.trim(),
+      description:
+        req.body.description === undefined ? "" : req.body.description.trim(),
+      totalUnits: req.body.totalUnits,
+
+      borrowedUnits: 0,
+    };
+
+    try {
+      const equipment = await Equipment.create(newEquipment);
+      res.status(201).json({
+        message: "equipment added",
+        equipment_added: equipment,
+      });
+    } catch (err) {
+      console.error(err);
+
+      if (err.name === "ValidationError") {
+        return res.status(400).json({
+          message: "Invalid equipment data",
+          error: err.message,
+        });
+      }
+
+      return res.status(500).json({
+        message: "Internal Server Error",
+      });
+    }
+  } else {
+    res.status(400).json({ message: `Error Invalid Requests` });
+  }
+});
+
+//search by equipment id
+
+router.get("/:id", async (req, res) => {
+  try {
+    const selectedEquipment = await Equipment.findById(req.params.id);
+
+    if (selectedEquipment) {
+      return res.json(selectedEquipment);
+    } else {
+      return res
+        .status(404)
+        .json({ message: "Requested Equipment Cannot Be Found" });
+    }
+  } catch (err) {
+    console.error(err);
+
+    if (err.name === "CastError") {
+      return res.status(400).json({ message: "Invalid Equipment ID" });
+    }
+
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+});
+
+//update item
+
+router.put("/:id", async (req, res) => {
+  if (
+    Object.keys(req.body).length === 0 ||
+    Object.keys(req.body).some((field) => !allowedFields.includes(field))
+  ) {
+    return res.status(400).json({ message: "Invalid Request" });
+  }
+
+  try {
+    const selectedEquipment = await Equipment.findById(req.params.id);
+
+    if (!selectedEquipment) {
+      return res.status(404).json({ message: "Equipment not found" });
+    }
+
+    const validName =
+      req.body.name === undefined ||
+      (typeof req.body.name === "string" && req.body.name.trim() !== "");
+    const validQuant =
+      req.body.totalUnits === undefined ||
+      (Number.isInteger(req.body.totalUnits) &&
+        req.body.totalUnits >= selectedEquipment.borrowedUnits &&
+        req.body.totalUnits > 0);
+    const validCategory =
+      req.body.category === undefined ||
+      (typeof req.body.category === "string" &&
+        req.body.category.trim() !== "");
+    const validDesc =
+      req.body.description === undefined ||
+      typeof req.body.description === "string";
+
+    if (validName && validQuant && validCategory && validDesc) {
+      if (req.body.category !== undefined)
+        selectedEquipment.category = req.body.category.trim();
+      if (req.body.description !== undefined)
+        selectedEquipment.description = req.body.description.trim();
+      if (req.body.name !== undefined)
+        selectedEquipment.name = req.body.name.trim();
+      if (req.body.totalUnits !== undefined)
+        selectedEquipment.totalUnits = req.body.totalUnits;
+
+      await selectedEquipment.save();
+      return res.json({
+        message: "Updated the item",
+        newItem: selectedEquipment,
+      });
+    } else {
+      return res.status(400).json({ message: "Invalid Request" });
+    }
+  } catch (err) {
+    console.error(err);
+
+    if (err.name === "CastError") {
+      return res.status(400).json({ message: "Invalid Equipment ID" });
+    }
+
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+});
+
+// delete on equipment
+
+router.delete("/:id", async (req, res) => {
+  try {
+    const selectedEquipment = await Equipment.findById(req.params.id);
+
+    if (!selectedEquipment) {
+      return res.status(404).json({
+        message: "Equipment not found",
+      });
+    }
+
+    if (selectedEquipment.borrowedUnits > 0) {
+      return res.status(400).json({
+        message: "Cannot delete equipment with borrowed units",
+      });
+    }
+
+    await selectedEquipment.deleteOne();
+
+    return res.status(200).json({
+      message: "Equipment deleted successfully",
+      deletedEquipment: selectedEquipment,
+    });
+  } catch (err) {
+    console.error(err);
+
+    if (err.name === "CastError") {
+      return res.status(400).json({
+        message: "Invalid Equipment ID",
+      });
+    }
+
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
+  }
+});
+
+module.exports = router;

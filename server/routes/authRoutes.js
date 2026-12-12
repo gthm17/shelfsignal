@@ -413,6 +413,7 @@ router.post("/google", async (req, res) => {
       return res.status(401).json({ message: "Authentication Failed" });
     } else {
       const user = await User.findOne({ googleId: payload.sub });
+
       if (!user) {
         const normEmail = payload.email.trim().toLowerCase();
         try {
@@ -431,29 +432,32 @@ router.post("/google", async (req, res) => {
               role: "user",
             };
             const user = await User.create(newUser);
-            userWithEmail = user;
+
+            //and login
+            const token = jwt.sign(
+              {
+                userId: user._id,
+                role: user.role,
+              },
+              process.env.JWT_SECRET,
+              { expiresIn: process.env.JWT_EXPIRES_IN },
+            );
+
+            return res.status(200).json({
+              message: "Login Successful",
+              token,
+              user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+              },
+            });
+          } else {
+            return res.status(409).json({
+              message: "Account Already Exists, login using Email and Password",
+            });
           }
-
-          //and login
-          const token = jwt.sign(
-            {
-              userId: userWithEmail._id,
-              role: userWithEmail.role,
-            },
-            process.env.JWT_SECRET,
-            { expiresIn: process.env.JWT_EXPIRES_IN },
-          );
-
-          return res.status(200).json({
-            message: "Login Successful",
-            token,
-            user: {
-              id: userWithEmail._id,
-              name: userWithEmail.name,
-              email: userWithEmail.email,
-              role: userWithEmail.role,
-            },
-          });
         } catch (err) {
           console.error(err);
 
@@ -485,6 +489,12 @@ router.post("/google", async (req, res) => {
     }
   } catch (err) {
     console.error(err);
+    if (err.code === 11000) {
+      return res.status(409).json({
+        message:
+          "An account with this email already exists. Please use your existing login method.",
+      });
+    }
     return res.status(500).json({ message: "internal server error" });
   }
 });
