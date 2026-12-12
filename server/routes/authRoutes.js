@@ -6,7 +6,10 @@ const sendEmail = require("../utils/sendEmail");
 const bcrypt = require("bcrypt");
 const { rateLimit } = require("express-rate-limit");
 const jwt = require("jsonwebtoken");
+const { OAuth2Client } = require("google-auth-library");
 
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+console.log("Google Client ID loaded:", !!process.env.GOOGLE_CLIENT_ID);
 // Maximum 5 OTP-related requests per IP per hour.
 // Shared between registration and resend routes.
 const otpRequestLimiter = rateLimit({
@@ -222,8 +225,24 @@ router.post("/verify", async (req, res) => {
 
     await user.save();
 
+    const token = jwt.sign(
+      {
+        userId: user._id,
+        role: user.role,
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRES_IN },
+    );
+
     return res.status(200).json({
-      message: "Verification complete",
+      message: "Login Successful",
+      token,
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
     });
   } catch (err) {
     console.error(err);
@@ -352,6 +371,121 @@ router.post("/login", async (req, res) => {
   } catch (err) {
     console.log(err);
     return res.status(500).json({ message: "Internal Server Error" });
+  }
+});
+
+router.post("/google", async (req, res) => {
+  const { credential } = req.body;
+
+  if (
+    typeof credential !== "string" ||
+    credential === "" ||
+    !credential.trim()
+  ) {
+    return res.status(400).json({ message: "Invalid Request" });
+  }
+
+  try {
+    let payload;
+
+    try {
+      const ticket = await googleClient.verifyIdToken({
+        idToken: credential,
+        audience: process.env.GOOGLE_CLIENT_ID,
+      });
+
+      payload = ticket.getPayload();
+    } catch (err) {
+      console.error(err);
+      return res.status(401).json({ message: "Authentication Failed" });
+    }
+
+    if (
+      !payload ||
+      !payload.email ||
+      !payload.email.trim() ||
+      !payload.sub ||
+      !payload.sub.trim() ||
+      payload.email_verified !== true ||
+      !payload.name ||
+      !payload.name.trim()
+    ) {
+      return res.status(401).json({ message: "Authentication Failed" });
+    } else {
+      const user = await User.findOne({ googleId: payload.sub });
+      if (!user) {
+        const normEmail = payload.email.trim().toLowerCase();
+        try {
+          let userWithEmail = await User.findOne({
+            email: normEmail,
+          });
+
+          if (!userWithEmail) {
+            //register
+            const newUser = {
+              name: payload.name,
+              email: payload.email.trim().toLowerCase(),
+              googleId: payload.sub,
+              authProvider: "google",
+              isEmailVerified: true,
+              role: "user",
+            };
+            const user = await User.create(newUser);
+            userWithEmail = user;
+          }
+
+          //and login
+          const token = jwt.sign(
+            {
+              userId: userWithEmail._id,
+              role: userWithEmail.role,
+            },
+            process.env.JWT_SECRET,
+            { expiresIn: process.env.JWT_EXPIRES_IN },
+          );
+
+          return res.status(200).json({
+            message: "Login Successful",
+            token,
+            user: {
+              id: userWithEmail._id,
+              name: userWithEmail.name,
+              email: userWithEmail.email,
+              role: userWithEmail.role,
+            },
+          });
+        } catch (err) {
+          console.error(err);
+
+          return res.status(500).json({
+            message: "Internal Server Error",
+          });
+        }
+      } else {
+        const token = jwt.sign(
+          {
+            userId: user._id,
+            role: user.role,
+          },
+          process.env.JWT_SECRET,
+          { expiresIn: process.env.JWT_EXPIRES_IN },
+        );
+
+        return res.status(200).json({
+          message: "Login Successful",
+          token,
+          user: {
+            id: user._id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+          },
+        });
+      }
+    }
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "internal server error" });
   }
 });
 

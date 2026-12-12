@@ -17,6 +17,7 @@ const app = express();
 const port = process.env.PORT || 5000;
 const Equipment = require("./models/Equipment");
 app.use(express.json());
+const authMiddleware = require("./middleware/authMiddleware");
 
 app.get("/", (req, res) => {
   res.json({
@@ -216,4 +217,11 @@ app.delete("/api/equipment/:id", async (req, res) => {
 });
 app.listen(port, () => {
   console.log("Server active at http://localhost:5000/api/equipment\n");
+});
+
+app.get("/api/protected", authMiddleware, (req, res) => {
+  res.status(200).json({
+    message: "Access granted",
+    user: req.user,
+  });
 });
