@@ -25,7 +25,6 @@ app.use(
 );
 
 app.use(express.json());
-const authMiddleware = require("./middleware/authMiddleware");
 
 app.get("/", (req, res) => {
   res.json({
@@ -35,8 +34,15 @@ app.get("/", (req, res) => {
 
 const authRoutes = require("./routes/authRoutes");
 app.use("/api/auth", authRoutes);
+
 const equipmentRoutes = require("./routes/equipmentRoutes");
 app.use("/api/equipment", equipmentRoutes);
+
+const borrowingRoutes = require("./routes/borrowingRoutes");
+app.use("/api/borrowing", borrowingRoutes);
+
+const settingsRoutes = require("./routes/settingsRoutes");
+app.use("/api/settings", settingsRoutes);
 
 app.listen(port, () => {
   console.log("Server active at http://localhost:5000/api/equipment\n");
