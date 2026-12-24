@@ -1,9 +1,17 @@
 const adminMiddleware = (req, res, next) => {
-  if (req.user.role == "admin") {
-    next();
-  } else {
-    return res.status(403).json({ message: "Forbidden User Access" });
+  if (!req.user) {
+    return res.status(401).json({
+      message: "Authentication required",
+    });
   }
+
+  if (req.user.role !== "admin") {
+    return res.status(403).json({
+      message: "Forbidden User Access",
+    });
+  }
+
+  return next();
 };
 
 module.exports = adminMiddleware;

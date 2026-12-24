@@ -55,6 +55,9 @@ const borrowingsSchema = new mongoose.Schema(
     },
 
     extension: extensionSchema,
+    overdueReminderSentAt: {
+      type: Date,
+    },
   },
   { timestamps: true },
 );

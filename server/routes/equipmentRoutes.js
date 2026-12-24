@@ -1,160 +1,268 @@
 const express = require("express");
 const router = express.Router();
+
 const Equipment = require("../models/Equipment");
+const mongoose = require("mongoose");
+
+const authMiddleware = require("../middleware/authMiddleware");
+const adminMiddleware = require("../middleware/adminMiddleware");
+const geofenceMiddleware = require("../middleware/geofenceMiddleware");
 
 const allowedFields = ["name", "category", "description", "totalUnits"];
 
-//List all Equipment API
+// Format equipment response based on user role
+const formatEquipment = (equipment, isAdmin) => {
+  if (isAdmin) {
+    return equipment;
+  }
 
-router.get("/", async (req, res) => {
+  return {
+    _id: equipment._id,
+    name: equipment.name,
+    category: equipment.category,
+    description: equipment.description,
+    availableUnits: equipment.totalUnits - equipment.borrowedUnits,
+  };
+};
+
+// List all equipment
+router.get("/", authMiddleware, async (req, res) => {
   try {
     const equipment = await Equipment.find();
-    return res.json(equipment);
+
+    return res
+      .status(200)
+      .json(
+        equipment.map((item) =>
+          formatEquipment(item, req.user.role === "admin"),
+        ),
+      );
   } catch (err) {
-    console.error(err);
-    return res.status(500).json({ message: "Internal Server Error" });
+    console.error("List equipment error:", err);
+
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
   }
 });
 
-// Create Equipment API
+// Create equipment (Admin only)
+router.post("/", authMiddleware, adminMiddleware, async (req, res) => {
+  const body = req.body || {};
 
-router.post("/", async (req, res) => {
-  const validName =
-    typeof req.body.name === "string" && req.body.name.trim() !== "";
-  const validQuant =
-    Number.isInteger(req.body.totalUnits) && req.body.totalUnits > 0;
+  const validName = typeof body.name === "string" && body.name.trim() !== "";
+
+  const validQuant = Number.isInteger(body.totalUnits) && body.totalUnits > 0;
+
   const validCategory =
-    typeof req.body.category === "string" && req.body.category.trim() !== "";
+    typeof body.category === "string" && body.category.trim() !== "";
+
   const validDesc =
-    req.body.description === undefined ||
-    typeof req.body.description === "string";
+    body.description === undefined || typeof body.description === "string";
 
-  if (validName && validQuant && validCategory && validDesc) {
+  if (!validName || !validQuant || !validCategory || !validDesc) {
+    return res.status(400).json({
+      message: "Invalid equipment data",
+    });
+  }
+
+  try {
     const newEquipment = {
-      name: req.body.name.trim(),
-      category: req.body.category.trim(),
+      name: body.name.trim(),
+      category: body.category.trim(),
       description:
-        req.body.description === undefined ? "" : req.body.description.trim(),
-      totalUnits: req.body.totalUnits,
-
+        body.description === undefined ? "" : body.description.trim(),
+      totalUnits: body.totalUnits,
       borrowedUnits: 0,
     };
 
-    try {
-      const equipment = await Equipment.create(newEquipment);
-      res.status(201).json({
-        message: "equipment added",
-        equipment_added: equipment,
-      });
-    } catch (err) {
-      console.error(err);
+    const equipment = await Equipment.create(newEquipment);
 
-      if (err.name === "ValidationError") {
-        return res.status(400).json({
-          message: "Invalid equipment data",
-          error: err.message,
-        });
-      }
-
-      return res.status(500).json({
-        message: "Internal Server Error",
-      });
-    }
-  } else {
-    res.status(400).json({ message: `Error Invalid Requests` });
-  }
-});
-
-//search by equipment id
-
-router.get("/:id", async (req, res) => {
-  try {
-    const selectedEquipment = await Equipment.findById(req.params.id);
-
-    if (selectedEquipment) {
-      return res.json(selectedEquipment);
-    } else {
-      return res
-        .status(404)
-        .json({ message: "Requested Equipment Cannot Be Found" });
-    }
+    return res.status(201).json({
+      message: "Equipment added successfully",
+      equipment_added: equipment,
+    });
   } catch (err) {
-    console.error(err);
+    console.error("Create equipment error:", err);
 
-    if (err.name === "CastError") {
-      return res.status(400).json({ message: "Invalid Equipment ID" });
+    if (err.name === "ValidationError") {
+      return res.status(400).json({
+        message: "Invalid equipment data",
+      });
     }
 
-    return res.status(500).json({ message: "Internal Server Error" });
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
   }
 });
 
-//update item
-
-router.put("/:id", async (req, res) => {
-  if (
-    Object.keys(req.body).length === 0 ||
-    Object.keys(req.body).some((field) => !allowedFields.includes(field))
-  ) {
-    return res.status(400).json({ message: "Invalid Request" });
-  }
-
+// Get equipment by ID
+router.get("/:id", authMiddleware, async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        message: "Invalid Equipment ID",
+      });
+    }
+
     const selectedEquipment = await Equipment.findById(req.params.id);
 
     if (!selectedEquipment) {
-      return res.status(404).json({ message: "Equipment not found" });
-    }
-
-    const validName =
-      req.body.name === undefined ||
-      (typeof req.body.name === "string" && req.body.name.trim() !== "");
-    const validQuant =
-      req.body.totalUnits === undefined ||
-      (Number.isInteger(req.body.totalUnits) &&
-        req.body.totalUnits >= selectedEquipment.borrowedUnits &&
-        req.body.totalUnits > 0);
-    const validCategory =
-      req.body.category === undefined ||
-      (typeof req.body.category === "string" &&
-        req.body.category.trim() !== "");
-    const validDesc =
-      req.body.description === undefined ||
-      typeof req.body.description === "string";
-
-    if (validName && validQuant && validCategory && validDesc) {
-      if (req.body.category !== undefined)
-        selectedEquipment.category = req.body.category.trim();
-      if (req.body.description !== undefined)
-        selectedEquipment.description = req.body.description.trim();
-      if (req.body.name !== undefined)
-        selectedEquipment.name = req.body.name.trim();
-      if (req.body.totalUnits !== undefined)
-        selectedEquipment.totalUnits = req.body.totalUnits;
-
-      await selectedEquipment.save();
-      return res.json({
-        message: "Updated the item",
-        newItem: selectedEquipment,
+      return res.status(404).json({
+        message: "Requested Equipment Cannot Be Found",
       });
-    } else {
-      return res.status(400).json({ message: "Invalid Request" });
     }
+
+    return res
+      .status(200)
+      .json(formatEquipment(selectedEquipment, req.user.role === "admin"));
   } catch (err) {
-    console.error(err);
+    console.error("Get equipment error:", err);
 
-    if (err.name === "CastError") {
-      return res.status(400).json({ message: "Invalid Equipment ID" });
-    }
-
-    return res.status(500).json({ message: "Internal Server Error" });
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
   }
 });
 
-// delete on equipment
-
-router.delete("/:id", async (req, res) => {
+// Scan equipment QR code
+router.post("/scan", authMiddleware, geofenceMiddleware, async (req, res) => {
   try {
+    const { equipmentId } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(equipmentId)) {
+      return res.status(400).json({
+        message: "Invalid Equipment ID",
+      });
+    }
+
+    const equipment = await Equipment.findById(equipmentId);
+
+    if (!equipment) {
+      return res.status(404).json({
+        message: "Equipment Not Found",
+      });
+    }
+
+    return res.status(200).json({
+      message: "Equipment found",
+      equipment: {
+        id: equipment._id,
+        name: equipment.name,
+        category: equipment.category,
+        description: equipment.description,
+        availableUnits: equipment.totalUnits - equipment.borrowedUnits,
+      },
+    });
+  } catch (err) {
+    console.error("Scan equipment error:", err);
+
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
+  }
+});
+
+// Update equipment (Admin only)
+router.put("/:id", authMiddleware, adminMiddleware, async (req, res) => {
+  const body = req.body || {};
+
+  const fields = Object.keys(body);
+
+  if (
+    fields.length === 0 ||
+    fields.some((field) => !allowedFields.includes(field))
+  ) {
+    return res.status(400).json({
+      message: "Invalid Request",
+    });
+  }
+
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        message: "Invalid Equipment ID",
+      });
+    }
+
+    const selectedEquipment = await Equipment.findById(req.params.id);
+
+    if (!selectedEquipment) {
+      return res.status(404).json({
+        message: "Equipment not found",
+      });
+    }
+
+    const validName =
+      body.name === undefined ||
+      (typeof body.name === "string" && body.name.trim() !== "");
+
+    const validQuant =
+      body.totalUnits === undefined ||
+      (Number.isInteger(body.totalUnits) &&
+        body.totalUnits >= selectedEquipment.borrowedUnits &&
+        body.totalUnits > 0);
+
+    const validCategory =
+      body.category === undefined ||
+      (typeof body.category === "string" && body.category.trim() !== "");
+
+    const validDesc =
+      body.description === undefined || typeof body.description === "string";
+
+    if (!validName || !validQuant || !validCategory || !validDesc) {
+      return res.status(400).json({
+        message: "Invalid equipment data",
+      });
+    }
+
+    if (body.name !== undefined) {
+      selectedEquipment.name = body.name.trim();
+    }
+
+    if (body.category !== undefined) {
+      selectedEquipment.category = body.category.trim();
+    }
+
+    if (body.description !== undefined) {
+      selectedEquipment.description = body.description.trim();
+    }
+
+    if (body.totalUnits !== undefined) {
+      selectedEquipment.totalUnits = body.totalUnits;
+    }
+
+    await selectedEquipment.save();
+
+    return res.status(200).json({
+      message: "Equipment updated successfully",
+      newItem: selectedEquipment,
+    });
+  } catch (err) {
+    console.error("Update equipment error:", err);
+
+    if (err.name === "ValidationError") {
+      return res.status(400).json({
+        message: "Invalid equipment data",
+      });
+    }
+
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
+  }
+});
+
+// Delete equipment (Admin only)
+router.delete("/:id", authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        message: "Invalid Equipment ID",
+      });
+    }
+
     const selectedEquipment = await Equipment.findById(req.params.id);
 
     if (!selectedEquipment) {
@@ -176,13 +284,7 @@ router.delete("/:id", async (req, res) => {
       deletedEquipment: selectedEquipment,
     });
   } catch (err) {
-    console.error(err);
-
-    if (err.name === "CastError") {
-      return res.status(400).json({
-        message: "Invalid Equipment ID",
-      });
-    }
+    console.error("Delete equipment error:", err);
 
     return res.status(500).json({
       message: "Internal Server Error",

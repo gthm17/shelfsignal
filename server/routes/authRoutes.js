@@ -9,7 +9,15 @@ const jwt = require("jsonwebtoken");
 const { OAuth2Client } = require("google-auth-library");
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
-console.log("Google Client ID loaded:", !!process.env.GOOGLE_CLIENT_ID);
+
+const isValidEmail = (email) => {
+  return (
+    typeof email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+  );
+};
+
+// Rate limiters
+
 // Maximum 5 OTP-related requests per IP per hour.
 // Shared between registration and resend routes.
 const otpRequestLimiter = rateLimit({
@@ -19,6 +27,36 @@ const otpRequestLimiter = rateLimit({
   legacyHeaders: false,
   message: {
     message: "Too many OTP requests. Try again later.",
+  },
+});
+
+const otpVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    message: "Too many verification attempts. Try again later.",
+  },
+});
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    message: "Too many login attempts. Try again later.",
+  },
+});
+
+const googleLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    message: "Too many Google login attempts. Try again later.",
   },
 });
 
@@ -33,6 +71,8 @@ const isOtpCooldownActive = (user) => {
 const sendVerificationOtp = async (user) => {
   const previousOtp = user.emailOtp;
   const previousExpiry = user.otpExpires;
+  const previousAttempts = user.otpAttempts;
+  const previousBlocked = user.otpBlocked;
 
   const otp = await user.generateOtpAndStore();
 
@@ -51,6 +91,8 @@ const sendVerificationOtp = async (user) => {
     // Restore the previous OTP if email delivery fails.
     user.emailOtp = previousOtp;
     user.otpExpires = previousExpiry;
+    user.otpAttempts = previousAttempts;
+    user.otpBlocked = previousBlocked;
 
     await user.save();
 
@@ -60,13 +102,11 @@ const sendVerificationOtp = async (user) => {
 
 // REGISTER
 router.post("/register", otpRequestLimiter, async (req, res) => {
-  const { name, email, password } = req.body;
+  const { name, email, password } = req.body || {};
 
   const validName = typeof name === "string" && name.trim() !== "";
 
-  const validMail =
-    typeof email === "string" && email.trim() !== "" && email.includes("@");
-
+  const validMail = isValidEmail(email);
   const validPass =
     typeof password === "string" &&
     password.trim() !== "" &&
@@ -165,8 +205,8 @@ router.post("/register", otpRequestLimiter, async (req, res) => {
 });
 
 // VERIFY EMAIL
-router.post("/verify", async (req, res) => {
-  const { email, otp } = req.body;
+router.post("/verify", otpVerifyLimiter, async (req, res) => {
+  const { email, otp } = req.body || {};
 
   if (typeof email !== "string" || email.trim() === "") {
     return res.status(400).json({
@@ -211,17 +251,64 @@ router.post("/verify", async (req, res) => {
       });
     }
 
-    const validOtp = await bcrypt.compare(otp, user.emailOtp);
-
-    if (!validOtp) {
-      return res.status(400).json({
-        message: "Wrong OTP",
+    // Check whether OTP is blocked.
+    if (user.otpBlocked || user.otpAttempts >= 5) {
+      return res.status(429).json({
+        message: "Maximum OTP attempts exceeded. Request a new OTP.",
       });
     }
 
+    const validOtp = await bcrypt.compare(otp, user.emailOtp);
+
+    // Handle incorrect OTP.
+    if (!validOtp) {
+      const updatedUser = await User.findOneAndUpdate(
+        {
+          _id: user._id,
+          emailOtp: user.emailOtp,
+          otpExpires: { $gt: new Date() },
+          otpBlocked: { $ne: true },
+          otpAttempts: { $lt: 5 },
+        },
+        [
+          {
+            $set: {
+              otpAttempts: {
+                $add: [{ $ifNull: ["$otpAttempts", 0] }, 1],
+              },
+            },
+          },
+          {
+            $set: {
+              otpBlocked: {
+                $gte: ["$otpAttempts", 5],
+              },
+            },
+          },
+        ],
+        { new: true },
+      );
+
+      if (!updatedUser) {
+        return res.status(409).json({
+          message: "OTP state changed. Request a new OTP if necessary.",
+        });
+      }
+
+      return res.status(400).json({
+        message: updatedUser.otpBlocked
+          ? "Maximum OTP attempts exceeded. Request a new OTP."
+          : "Wrong OTP",
+        remainingAttempts: Math.max(0, 5 - updatedUser.otpAttempts),
+      });
+    }
+
+    // Successful verification.
     user.isEmailVerified = true;
     user.emailOtp = undefined;
     user.otpExpires = undefined;
+    user.otpAttempts = 0;
+    user.otpBlocked = false;
 
     await user.save();
 
@@ -245,7 +332,7 @@ router.post("/verify", async (req, res) => {
       },
     });
   } catch (err) {
-    console.error(err);
+    console.error("OTP verification error:", err);
 
     return res.status(500).json({
       message: "Internal Server Error",
@@ -255,7 +342,7 @@ router.post("/verify", async (req, res) => {
 
 // RESEND OTP
 router.post("/resend-otp", otpRequestLimiter, async (req, res) => {
-  const { email } = req.body;
+  const { email } = req.body || {};
 
   if (typeof email !== "string" || email.trim() === "") {
     return res.status(400).json({
@@ -310,37 +397,43 @@ router.post("/resend-otp", otpRequestLimiter, async (req, res) => {
   }
 });
 
-//LOGIN
+// LOGIN
+router.post("/login", loginLimiter, async (req, res) => {
+  const { email, password } = req.body || {};
 
-router.post("/login", async (req, res) => {
-  const { email, password } = req.body;
-  const validMail =
-    typeof email === "string" && email.trim() !== "" && email.includes("@");
+  const validMail = isValidEmail(email);
 
   const validPass = typeof password === "string" && password.trim() !== "";
 
   if (!validPass || !validMail) {
-    return res.status(400).json({ message: "Invalid Request" });
+    return res.status(400).json({
+      message: "Invalid Request",
+    });
   }
 
   const normEmail = email.trim().toLowerCase();
 
   try {
-    const user = await User.findOne({ email: normEmail });
+    const user = await User.findOne({
+      email: normEmail,
+    });
+
     if (!user) {
-      return res.status(401).json({ message: "Invalid Email or Password" });
+      return res.status(401).json({
+        message: "Invalid Email or Password",
+      });
     }
 
     if (!user.isEmailVerified) {
-      return res
-        .status(403)
-        .json({ message: "Please Verify Your Email before Logging in" });
+      return res.status(403).json({
+        message: "Please Verify Your Email before Logging in",
+      });
     }
 
     if (!user.password) {
-      return res
-        .status(401)
-        .json({ message: "You may have logged in using other login methods." });
+      return res.status(401).json({
+        message: "You may have logged in using other login methods.",
+      });
     }
 
     const authenticated = await bcrypt.compare(password, user.password);
@@ -365,24 +458,32 @@ router.post("/login", async (req, res) => {
           role: user.role,
         },
       });
-    } else {
-      return res.status(401).json({ message: "Invalid Email or Password" });
     }
+
+    return res.status(401).json({
+      message: "Invalid Email or Password",
+    });
   } catch (err) {
-    console.log(err);
-    return res.status(500).json({ message: "Internal Server Error" });
+    console.error(err);
+
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
   }
 });
 
-router.post("/google", async (req, res) => {
-  const { credential } = req.body;
+// GOOGLE LOGIN
+router.post("/google", googleLoginLimiter, async (req, res) => {
+  const { credential } = req.body || {};
 
   if (
     typeof credential !== "string" ||
     credential === "" ||
     !credential.trim()
   ) {
-    return res.status(400).json({ message: "Invalid Request" });
+    return res.status(400).json({
+      message: "Invalid Request",
+    });
   }
 
   try {
@@ -397,7 +498,10 @@ router.post("/google", async (req, res) => {
       payload = ticket.getPayload();
     } catch (err) {
       console.error(err);
-      return res.status(401).json({ message: "Authentication Failed" });
+
+      return res.status(401).json({
+        message: "Authentication Failed",
+      });
     }
 
     if (
@@ -410,66 +514,40 @@ router.post("/google", async (req, res) => {
       !payload.name ||
       !payload.name.trim()
     ) {
-      return res.status(401).json({ message: "Authentication Failed" });
-    } else {
-      const user = await User.findOne({ googleId: payload.sub });
+      return res.status(401).json({
+        message: "Authentication Failed",
+      });
+    }
 
-      if (!user) {
-        const normEmail = payload.email.trim().toLowerCase();
-        try {
-          let userWithEmail = await User.findOne({
-            email: normEmail,
-          });
+    const user = await User.findOne({
+      googleId: payload.sub,
+    });
 
-          if (!userWithEmail) {
-            //register
-            const newUser = {
-              name: payload.name,
-              email: payload.email.trim().toLowerCase(),
-              googleId: payload.sub,
-              authProvider: "google",
-              isEmailVerified: true,
-              role: "user",
-            };
-            const user = await User.create(newUser);
+    if (!user) {
+      const normEmail = payload.email.trim().toLowerCase();
 
-            //and login
-            const token = jwt.sign(
-              {
-                userId: user._id,
-                role: user.role,
-              },
-              process.env.JWT_SECRET,
-              { expiresIn: process.env.JWT_EXPIRES_IN },
-            );
+      const userWithEmail = await User.findOne({
+        email: normEmail,
+      });
 
-            return res.status(200).json({
-              message: "Login Successful",
-              token,
-              user: {
-                id: user._id,
-                name: user.name,
-                email: user.email,
-                role: user.role,
-              },
-            });
-          } else {
-            return res.status(409).json({
-              message: "Account Already Exists, login using Email and Password",
-            });
-          }
-        } catch (err) {
-          console.error(err);
+      if (!userWithEmail) {
+        // Register new Google user.
+        const newUser = {
+          name: payload.name.trim(),
+          email: normEmail,
+          googleId: payload.sub,
+          authProvider: "google",
+          isEmailVerified: true,
+          role: "user",
+        };
 
-          return res.status(500).json({
-            message: "Internal Server Error",
-          });
-        }
-      } else {
+        const newGoogleUser = await User.create(newUser);
+
+        // Login.
         const token = jwt.sign(
           {
-            userId: user._id,
-            role: user.role,
+            userId: newGoogleUser._id,
+            role: newGoogleUser.role,
           },
           process.env.JWT_SECRET,
           { expiresIn: process.env.JWT_EXPIRES_IN },
@@ -479,23 +557,51 @@ router.post("/google", async (req, res) => {
           message: "Login Successful",
           token,
           user: {
-            id: user._id,
-            name: user.name,
-            email: user.email,
-            role: user.role,
+            id: newGoogleUser._id,
+            name: newGoogleUser.name,
+            email: newGoogleUser.email,
+            role: newGoogleUser.role,
           },
         });
       }
+
+      return res.status(409).json({
+        message: "Account Already Exists, login using Email and Password",
+      });
     }
+
+    const token = jwt.sign(
+      {
+        userId: user._id,
+        role: user.role,
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRES_IN },
+    );
+
+    return res.status(200).json({
+      message: "Login Successful",
+      token,
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
+    });
   } catch (err) {
     console.error(err);
+
     if (err.code === 11000) {
       return res.status(409).json({
         message:
           "An account with this email already exists. Please use your existing login method.",
       });
     }
-    return res.status(500).json({ message: "internal server error" });
+
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
   }
 });
 

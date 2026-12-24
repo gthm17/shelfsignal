@@ -9,6 +9,7 @@ const userSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+
     email: {
       type: String,
       required: true,
@@ -16,16 +17,25 @@ const userSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
     },
+
     password: {
       type: String,
       required: false,
+      validate: {
+        validator: function (value) {
+          return !value || value.length >= 8;
+        },
+        message: "Password must contain at least 8 characters.",
+      },
     },
+
     role: {
       type: String,
       required: true,
       enum: ["user", "admin"],
       default: "user",
     },
+
     googleId: {
       type: String,
       unique: true,
@@ -42,31 +52,55 @@ const userSchema = new mongoose.Schema(
       enum: ["local", "google"],
       default: "local",
     },
+
     emailOtp: {
       type: String,
     },
+
     otpExpires: {
       type: Date,
     },
+
     lastOtpSentAt: {
       type: Date,
+    },
+
+    otpAttempts: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 5,
+      validate: Number.isInteger,
+    },
+
+    otpBlocked: {
+      type: Boolean,
+      default: false,
     },
   },
   { timestamps: true },
 );
 
+// Password hashing
 userSchema.pre("save", async function () {
-  if (this.isModified("password") && this.password)
-    this.password = await bcrypt.hash(this.password, 10);
+  if (this.isModified("password") && this.password) {
+    this.password = await bcrypt.hash(this.password, 12);
+  }
 });
 
+// OTP generation and hashing
 userSchema.methods.generateOtpAndStore = async function () {
   const otp = String(crypto.randomInt(100000, 1000000));
-  this.emailOtp = await bcrypt.hash(otp, 10);
+
+  this.emailOtp = await bcrypt.hash(otp, 12);
   this.otpExpires = new Date(Date.now() + 5 * 60 * 1000);
+
+  this.otpAttempts = 0;
+  this.otpBlocked = false;
 
   return otp;
 };
+
 const User = mongoose.model("User", userSchema);
 
 module.exports = User;
